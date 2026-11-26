@@ -15,6 +15,12 @@
       </div>
     </header>
 
+    <!-- 重复检测器：候选对规则核验 / 合并提交 / 口径版本 / 批次回查 -->
+    <DupDetectPanel v-if="meta.key === 'dup_detect'" />
+
+    <!-- 金记录合并：可领用候选组 / 已确认范围 / 处理前口径核验 -->
+    <GoldenMergePanel v-else-if="meta.key === 'golden_merge'" />
+
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
         <span class="stat-label">{{ item.label }}</span>
@@ -28,6 +34,7 @@
       </span>
     </p>
 
+    <h3 class="standard-list-title" data-testid="standard-list-title">标准资源列表</h3>
     <form class="filter-bar" @submit.prevent="reload">
       <label v-for="field in filterFields" :key="field" class="filter-item">
         <span>{{ field }}</span>
@@ -88,13 +95,14 @@
 
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
-      <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
+      <span v-if="actionNotice" class="notice-text" data-testid="action-notice">{{ actionNotice }}</span>
+      <span v-if="errorMessage" class="error-text" data-testid="action-error">{{ errorMessage }}</span>
     </footer>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import {
   createEntry,
@@ -103,31 +111,43 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
+import DupDetectPanel from '@/views/domain/DupDetectPanel.vue'
+import GoldenMergePanel from '@/views/domain/GoldenMergePanel.vue'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
-const meta = moduleMeta(props.moduleKey)
+const meta = computed(() => moduleMeta(props.moduleKey))
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+const actionNotice = ref('')
 const filters = ref<Record<string, string>>({})
-const filterFields = meta.fields.slice(0, 3)
+const filterFields = computed(() => meta.value.fields.slice(0, 3))
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
 const stats = computed(() => [
-  { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
+  { label: meta.value.metrics[0], value: total.value },
+  { label: meta.value.metrics[1], value: rows.value.filter((row) => row.status === meta.value.statuses[1]).length },
   {
-    label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === meta.statuses[meta.statuses.length - 1]).length,
+    label: meta.value.metrics[2],
+    value: rows.value.filter((row) => row.status === meta.value.statuses[meta.value.statuses.length - 1]).length,
   },
 ])
 const statusSummary = computed(() =>
-  meta.statuses.map((status) => ({
+  meta.value.statuses.map((status) => ({
     status,
     count: rows.value.filter((row) => String(row.status) === status).length,
   })),
+)
+
+watch(
+  () => props.moduleKey,
+  () => {
+    filters.value = {}
+    errorMessage.value = ''
+    void reload()
+  },
 )
 
 function resetFilters() {
@@ -138,14 +158,14 @@ function resetFilters() {
 async function exportRows() {
   errorMessage.value = ''
   try {
-    await downloadEntries(meta.key, filters.value)
+    await downloadEntries(meta.value.key, filters.value)
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '导出失败'
   }
 }
 
 function openCreate() {
-  createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+  createValues.value = Object.fromEntries(meta.value.fields.map((field) => [field, '']))
   errorMessage.value = ''
   showCreate.value = true
 }
@@ -154,7 +174,7 @@ async function submitCreate() {
   creating.value = true
   errorMessage.value = ''
   try {
-    const result = await createEntry(meta.key, createValues.value)
+    const result = await createEntry(meta.value.key, createValues.value)
     if (!result.ok) throw new Error(result.message)
     showCreate.value = false
     await reload()
@@ -167,9 +187,11 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  actionNotice.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = await applyAction(meta.value.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
+    actionNotice.value = result.message
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
@@ -179,7 +201,7 @@ async function runAction(action: string, row: EntryRow) {
 async function reload() {
   errorMessage.value = ''
   try {
-    const payload = await listEntries(meta.key, filters.value)
+    const payload = await listEntries(meta.value.key, filters.value)
     rows.value = payload.items
     total.value = payload.total
   } catch (error) {
@@ -189,3 +211,23 @@ async function reload() {
 
 onMounted(reload)
 </script>
+
+<style scoped>
+.standard-list-title {
+  margin: 18px 0 8px;
+  font-size: 14px;
+  color: #334155;
+  border-left: 3px solid var(--brand);
+  padding-left: 8px;
+}
+.notice-text {
+  color: #15803d;
+  font-size: 12px;
+  max-width: 60%;
+  text-align: right;
+}
+.row-actions {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+</style>

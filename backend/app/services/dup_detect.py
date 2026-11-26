@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services import merge_policy
 from app.store import store
 
 
@@ -21,6 +22,27 @@ class DupDetectService(BaseModuleService):
     STATUS_ORDER = ["检测中", "已完成", "检测失败"]
     ACTION_RULES = {"开始检测": "已完成", "重试检测": "检测失败"}
     NEGATIVE_ACTIONS = []
+
+    # ---- 候选对规则核验 / 合并提交：通用动作入口 ----
+
+    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        entry = store.find(self.MODULE, entry_id)
+        if entry is None:
+            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+        if action in ("规则核验", "核验候选对", "全部规则核验"):
+            result = merge_policy.verify_batch(entry_id)
+            if not result.get("ok"):
+                return None, str(result.get("message"))
+            entry["最近核验口径"] = result.get("口径版本", "")
+            entry["最近核验结论"] = result.get("message", "")
+            return entry, str(result.get("message"))
+        if action in ("合并提交", "提交合并", "确认合并提交"):
+            result = merge_policy.submit_merge({"batch_id": entry_id})
+            if not result.get("ok"):
+                return None, str(result.get("message"))
+            entry["最近合并提交"] = result.get("message", "")
+            return entry, str(result.get("message"))
+        return super().run_action(entry_id, action)
 
     # ---- 业务扩展：重复检测与合并派发 ----
 

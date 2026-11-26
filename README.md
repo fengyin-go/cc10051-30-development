@@ -79,5 +79,46 @@ npm run dev
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
 
+## 重复检测资格判定与合并领用
+
+在通用资源接口之外，新增了候选对「规则核验 → 合并提交 → 候选组领用 → 处理前口径核验」
+的完整链路，领域逻辑统一在 `backend/app/services/merge_policy.py`：
+
+- 阈值按 **实体编码 + 来源组合** 解析（来源组合专属 → 实体默认 `*` → 全局兜底），
+  口径以完整版本快照发布（如 v1=0.90、收紧后 v2=0.97），旧版永久保留。
+- 候选对按规范化的双方标识存储，A/B 调换顺序、来源顺序互换都得到同一 `pair_key` 与结论。
+- 合并候选组只由同一锁定口径版本下核验通过的边做连通分量生成；未达标邻边的对端只列为
+  「关联记录」，不会被连带确认。同批次 + 同口径版本 + 同确认成员重复提交幂等，不多建组。
+- 领用生成 `golden_merge` 任务并关联候选组、成员快照、检测批次与判定口径；
+  处理前可用 basis/verify 接口核验组成员与锁定口径。
+- 提交前核对（precheck）比对选中时的相似度/口径快照，返回 `可续办` 或 `应重查`，
+  页面保留原选中关系。接受/拒绝结论与审计可按检测批次 trace 回查。
+
+页面入口：`/dup_detect`（判定口径、候选对核验、合并提交、批次回查）与
+`/golden_merge?group=<id>`（可领用候选组、已确认范围、组成员及判定口径核验、执行合并）。
+
+主要接口（同时提供连字符/下划线两种风格）：
+
+```text
+GET  /api/dup-detect/policy?entity_code=CUSTOMER
+POST /api/dup-detect/policy/tighten          # 发布新口径版本
+GET  /api/candidate-pairs?batch=...
+POST /api/candidate-pairs                    # 登记检测候选对（同 pair_key 幂等）
+POST /api/dup-detect/verify-pair             # 候选对规则核验
+GET  /api/dup-detect/judge?a=&b=&score=...   # 只读风格的对称判定入口
+POST /api/dup-detect/verify-batch            # 整批按同一口径版本核验
+POST /api/dup-detect/submit-merge            # 服务端校验并幂等生成候选组
+POST /api/dup-detect/selection/precheck      # 可续办 / 应重查
+GET  /api/dup-detect/trace?batch_code=...    # 接受/拒收理由与审计回查
+GET  /api/merge-groups[?claimable=true]
+POST /api/merge-groups/{id}/claim            # 领用，生成 golden_merge 任务
+GET  /api/golden-merge/tasks/{id}/basis
+POST /api/golden-merge/tasks/{id}/verify
+```
+
+通用动作接口同样可用：`POST /api/dup_detect/{id}/actions` 支持
+`规则核验`、`合并提交`；`POST /api/golden_merge/{id}/actions` 支持
+`领用`、`核验组成员及判定口径`、`执行合并`。
+
 领域：数据工程
 子方向：数仓与数据湖

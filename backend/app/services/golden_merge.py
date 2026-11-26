@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services import merge_policy
 from app.store import store
 
 
@@ -21,6 +22,38 @@ class GoldenMergeService(BaseModuleService):
     STATUS_ORDER = ["待合并", "已合并", "合并冲突"]
     ACTION_RULES = {"执行合并": "已合并", "转人工": "合并冲突"}
     NEGATIVE_ACTIONS = []
+
+    # ---- 通用动作：执行合并接生还逻辑，口径核验走资格域 ----
+
+    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        entry = store.find(self.MODULE, entry_id)
+        if entry is None:
+            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+        if action in ("核验口径", "核验组成员", "核验组成员及判定口径", "处理前核验"):
+            result = merge_policy.verify_task_basis(entry_id)
+            if not result.get("ok"):
+                # 未关联资格域候选组的通用样例任务：给出可读说明，但不算系统错误。
+                return entry, str(result.get("message"))
+            return entry, str(result.get("message"))
+        if action in ("领用", "领用候选组", "合并领用", "领用合并候选组"):
+            group_ref = entry.get("候选组ID") or entry.get("候选组")
+            if group_ref:
+                result = merge_policy.claim_group(group_ref)
+                if result.get("ok"):
+                    return result.get("task") or entry, str(result.get("message"))
+                # 候选组字段只是样例文本、并非资格域真实候选组时，按通用任务领用处理。
+                if "不存在" not in str(result.get("message")):
+                    return None, str(result.get("message"))
+            # 通用样例任务：视同已取得任务、合并结果待确认。
+            entry["status"] = "待合并"
+            entry["pending"] = True
+            return entry, "已领用合并任务，合并结果尚未确认，可先核验组成员及判定口径后执行合并"
+        if action == "执行合并" and entry.get("status") == "待合并":
+            result = self.execute_with_survivor(entry_id)
+            if not result.get("ok"):
+                return None, str(result.get("message"))
+            return entry, f"合并任务已执行合并，合并结果：{result.get('golden_id')}"
+        return super().run_action(entry_id, action)
 
     # ---- 业务扩展：金记录合并与发布衔接 ----
 
